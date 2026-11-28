@@ -36,6 +36,11 @@ below, and the SDK's result types agree with the files.
   Two vectors are comparable only when their spaces are equal. A model that
   offers text and image embeddings in the same space produces cross-modal
   vectors.
+- **Common attributes.** Besides the attributes each contract lists, any
+  offering may carry the protocol's
+  [common attributes](protocol.md#common-attributes), such as `exec.device`.
+  [`contracts/common.json`](../../contracts/common.json) lists them in the
+  same format as a contract file's attributes.
 
 ## Registered contracts
 

@@ -113,12 +113,25 @@ node for a request, a client:
    for example `embedding.space`.
 4. Without a model or attribute constraint, prefers offerings marked
    `is_default`.
-5. Rotates requests among the nodes that remain, and skips a node whose
-   `max_body_bytes` is smaller than the body.
+5. Skips a node whose `max_body_bytes` is smaller than the body, and keeps
+   one offering per node, a `gpu` one when the node has it.
+6. Tries `gpu` offerings before the others. Within each device class, it
+   prefers nodes with fewer of its own calls in flight, and rotates among
+   nodes that are equally loaded. The remaining nodes are fallbacks for a
+   request that a node rejects before answering.
 
 Vectors are comparable only when their `embedding.space` values are equal. A
 client that searches an existing index constrains selection to that index's
 space instead of relying on defaults.
+
+### Common attributes
+
+These offering attributes may appear on an offering of any contract. No
+contract redefines them.
+
+| Attribute | Values | Meaning |
+|---|---|---|
+| `exec.device` | `gpu` or `cpu` | The device class that runs the model. An offering without it counts as `cpu`. |
 
 ## Versioning
 
