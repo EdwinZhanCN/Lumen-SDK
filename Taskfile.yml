@@ -86,6 +86,14 @@ tasks:
             exit 1
           }
         done
+        protoc --proto_path=proto --go_out=paths=source_relative:"$tmp" --go-grpc_out=paths=source_relative:"$tmp" proto/home_native/v2/home_native.proto
+        for file in home_native/v2/home_native.pb.go home_native/v2/home_native_grpc.pb.go; do
+          diff -u "proto/$file" "$tmp/$file" || {
+            echo "generated code out of date: proto/$file"
+            echo "regenerate with: protoc --proto_path=proto --go_out=paths=source_relative:proto --go-grpc_out=paths=source_relative:proto proto/home_native/v2/home_native.proto"
+            exit 1
+          }
+        done
 
   proto-verify:
     desc: Also verify wire compatibility against the pinned remote baseline

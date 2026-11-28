@@ -50,8 +50,8 @@ type mdnsQuery interface {
 	Scan(context.Context, mdnsQueryRequest) mdnsQueryResult
 }
 
-// udpMDNSQuery performs one bounded DNS-SD collection using unicast-response
-// mDNS questions on every usable IPv4 interface. Each scan owns and closes its
+// udpMDNSQuery performs one bounded DNS-SD collection on every usable IPv4
+// interface and accepts both unicast and multicast replies. Each scan closes its
 // sockets; it retains no process-global listener or goroutine.
 type udpMDNSQuery struct{}
 
@@ -82,13 +82,17 @@ func (q *udpMDNSQuery) Scan(ctx context.Context, request mdnsQueryRequest) mdnsQ
 		return finish(ScanOutcomeFailed, ErrorCodeQueryFailed, errors.New("empty DNS-SD service name"))
 	}
 
-	interfaces := interfaceIPv4Addresses()
-	if len(interfaces) == 0 {
-		interfaces = []net.IP{nil}
+	destination, err := net.ResolveUDPAddr("udp4", mdnsMulticastAddress)
+	if err != nil {
+		return finish(ScanOutcomeFailed, ErrorCodeQueryFailed, err)
+	}
+	interfaces, addresses := mdnsInterfaces()
+	if len(addresses) == 0 {
+		addresses = []net.IP{nil}
 	}
 
-	connections := make([]*net.UDPConn, 0, len(interfaces))
-	for _, ip := range interfaces {
+	connections := make([]*net.UDPConn, 0, len(addresses))
+	for _, ip := range addresses {
 		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: 0})
 		if err != nil {
 			continue
@@ -97,6 +101,15 @@ func (q *udpMDNSQuery) Scan(ctx context.Context, request mdnsQueryRequest) mdnsQ
 	}
 	if len(connections) == 0 {
 		return finish(ScanOutcomeFailed, ErrorCodeSocketOpenFailed, errors.New("no mDNS query socket could be opened"))
+	}
+
+	// Some responders send only multicast replies, even to a question with
+	// the unicast-response bit. Join the group before sending the question.
+	senders := len(connections)
+	for _, iface := range interfaces {
+		if listener, err := net.ListenMulticastUDP("udp4", &iface, destination); err == nil {
+			connections = append(connections, listener)
+		}
 	}
 
 	scanCtx, cancel := context.WithCancel(ctx)
@@ -121,13 +134,8 @@ func (q *udpMDNSQuery) Scan(ctx context.Context, request mdnsQueryRequest) mdnsQ
 	if err != nil {
 		return finish(ScanOutcomeFailed, ErrorCodeQueryFailed, err)
 	}
-	destination, err := net.ResolveUDPAddr("udp4", mdnsMulticastAddress)
-	if err != nil {
-		return finish(ScanOutcomeFailed, ErrorCodeQueryFailed, err)
-	}
-
 	sent := 0
-	for _, conn := range connections {
+	for _, conn := range connections[:senders] {
 		if _, err := conn.WriteToUDP(wire, destination); err == nil {
 			sent++
 		}
@@ -211,21 +219,23 @@ func (q *udpMDNSQuery) Scan(ctx context.Context, request mdnsQueryRequest) mdnsQ
 	}
 }
 
-func interfaceIPv4Addresses() []net.IP {
+func mdnsInterfaces() ([]net.Interface, []net.IP) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
-		return nil
+		return nil, nil
 	}
+	var multicast []net.Interface
 	seen := make(map[string]struct{})
 	var out []net.IP
 	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagMulticast == 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagMulticast == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
 		addresses, err := iface.Addrs()
 		if err != nil {
 			continue
 		}
+		start := len(out)
 		for _, address := range addresses {
 			ip, _, err := net.ParseCIDR(address.String())
 			if err != nil || ip == nil || ip.To4() == nil || ip.IsLoopback() {
@@ -238,9 +248,12 @@ func interfaceIPv4Addresses() []net.IP {
 			seen[key] = struct{}{}
 			out = append(out, ip)
 		}
+		if len(out) > start {
+			multicast = append(multicast, iface)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
-	return out
+	return multicast, out
 }
 
 type mdnsRecordSet struct {
