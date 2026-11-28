@@ -121,6 +121,29 @@ func TestAttributes(t *testing.T) {
 	}
 }
 
+func TestCommonAttributes(t *testing.T) {
+	for _, id := range []string{"hn.ocr/1", "hn.embed.text/1", "hn.face.recognize/1"} {
+		contract := mustLookup(t, id)
+		required := map[string]string{"ocr.languages": "en", "embedding.space": "s/v1", "embedding.dim": "8"}
+		attributes := map[string]string{}
+		for key := range contract.Attributes {
+			attributes[key] = required[key]
+		}
+		for _, device := range []string{"gpu", "cpu"} {
+			attributes["exec.device"] = device
+			if err := contract.ValidateAttributes(attributes); err != nil {
+				t.Errorf("%s exec.device=%s: %v", id, device, err)
+			}
+		}
+		for _, device := range []string{"", "GPU", "metal", "npu"} {
+			attributes["exec.device"] = device
+			if contract.ValidateAttributes(attributes) == nil {
+				t.Errorf("%s exec.device=%q was accepted", id, device)
+			}
+		}
+	}
+}
+
 func TestItemsRejectDrift(t *testing.T) {
 	ocr := mustLookup(t, "hn.ocr/1")
 	for _, item := range []string{

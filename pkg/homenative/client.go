@@ -135,6 +135,8 @@ type node struct {
 	descriptor *pb.NodeDescriptor
 	problem    string
 	lastError  string
+	// inFlight counts this client's calls that the node has not finished.
+	inFlight atomic.Int64
 }
 
 // NewClient builds a client over every discovery source that cfg enables. An
@@ -266,11 +268,13 @@ func (c *Client) Invoke(ctx context.Context, request Request) (*Response, error)
 		ctx, cancel = context.WithTimeout(ctx, defaultTimeout)
 		defer cancel()
 	}
-	start := int(c.next.Add(1) - 1)
+	targets = rank(targets, int(c.next.Add(1)-1))
 	var lastErr error
 	for attempt := 0; attempt < len(targets) && attempt < maxAttempts; attempt++ {
-		target := targets[(start+attempt)%len(targets)]
+		target := targets[attempt]
+		target.inFlight.Add(1)
 		response, retry, err := invokeOnce(ctx, target, request, params)
+		target.inFlight.Add(-1)
 		if err == nil {
 			return response, nil
 		}
@@ -283,9 +287,40 @@ func (c *Client) Invoke(ctx context.Context, request Request) (*Response, error)
 }
 
 type target struct {
-	key   string
-	api   pb.HomeNativeClient
-	model *pb.ModelRef
+	key      string
+	api      pb.HomeNativeClient
+	model    *pb.ModelRef
+	gpu      bool
+	inFlight *atomic.Int64
+}
+
+// rank orders the targets of one request. GPU offerings come first, and an
+// offering without AttrExecDevice counts as CPU. Within each device class, a
+// node with fewer of this client's calls in flight comes first, and start
+// rotates nodes that are equally loaded. Later targets are fallbacks.
+func rank(targets []target, start int) []target {
+	ranked := make([]target, 0, len(targets))
+	for _, gpu := range []bool{true, false} {
+		var class []target
+		for _, target := range targets {
+			if target.gpu == gpu {
+				class = append(class, target)
+			}
+		}
+		if len(class) == 0 {
+			continue
+		}
+		rotated := make([]target, 0, len(class))
+		offset := start % len(class)
+		rotated = append(append(rotated, class[offset:]...), class[:offset]...)
+		load := make(map[string]int64, len(rotated))
+		for _, target := range rotated {
+			load[target.key] = target.inFlight.Load()
+		}
+		sort.SliceStable(rotated, func(i, j int) bool { return load[rotated[i].key] < load[rotated[j].key] })
+		ranked = append(ranked, rotated...)
+	}
+	return ranked
 }
 
 // targets lists one matching offering per usable node, in a stable order.
@@ -315,9 +350,11 @@ func (c *Client) targets(contract string, sel Selector, size int) ([]target, err
 			if limit := offering.GetMaxBodyBytes(); limit > 0 && uint64(size) > limit {
 				continue
 			}
-			candidates = append(candidates, candidate{
-				target{key, n.api, proto.CloneOf(offering.GetModel())}, offering.GetIsDefault(),
-			})
+			candidates = append(candidates, candidate{target{
+				key: key, api: n.api, model: proto.CloneOf(offering.GetModel()),
+				gpu:      offering.GetAttributes()[AttrExecDevice] == ExecDeviceGPU,
+				inFlight: &n.inFlight,
+			}, offering.GetIsDefault()})
 		}
 	}
 	c.mu.RUnlock()
@@ -333,9 +370,13 @@ func (c *Client) targets(contract string, sel Selector, size int) ([]target, err
 			candidates = defaults
 		}
 	}
+	// One offering per node: its GPU offering when it has one.
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].key != candidates[j].key {
 			return candidates[i].key < candidates[j].key
+		}
+		if candidates[i].gpu != candidates[j].gpu {
+			return candidates[i].gpu
 		}
 		return candidates[i].model.GetId() < candidates[j].model.GetId()
 	})

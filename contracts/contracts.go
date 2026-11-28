@@ -6,7 +6,8 @@
 // Schema (draft 2020-12), and the offering attributes that the contract
 // defines. Nodes and clients test against these files, and
 // pkg/homenative/conformance checks a running node against them, so that no
-// implementation drifts from the registry. Vendor mirrors such as
+// implementation drifts from the registry. common.json lists the attributes
+// that an offering of any contract may carry. Vendor mirrors such as
 // openai.embeddings/1 follow the vendor's API reference and have no file.
 package contracts
 
@@ -27,6 +28,9 @@ import (
 
 //go:embed hn.*/*.json
 var files embed.FS
+
+//go:embed common.json
+var commonFile []byte
 
 // Request body kinds.
 const (
@@ -126,6 +130,9 @@ func parse(path string) (*Contract, error) {
 	}
 	contract.patterns = map[string]*regexp.Regexp{}
 	for key, attribute := range contract.Attributes {
+		if _, ok := Common[key]; ok {
+			return nil, fmt.Errorf("attribute %s is a common attribute", key)
+		}
 		if attribute.Pattern == "" {
 			continue
 		}
@@ -196,11 +203,43 @@ func (c *Contract) ValidateItem(item []byte) error {
 	return validate(c.item, item)
 }
 
+// Common holds the attributes that an offering of any contract may carry,
+// from common.json. The protocol describes them in
+// docs/home-native/protocol.md, and no contract file redefines them.
+var Common, commonPatterns = loadCommon()
+
+func loadCommon() (map[string]Attribute, map[string]*regexp.Regexp) {
+	var file struct {
+		Summary    string               `json:"summary"`
+		Attributes map[string]Attribute `json:"attributes"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(commonFile))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&file); err != nil {
+		panic(fmt.Sprintf("contracts: common.json: %v", err))
+	}
+	patterns := make(map[string]*regexp.Regexp, len(file.Attributes))
+	for key, attribute := range file.Attributes {
+		if attribute.Required {
+			panic(fmt.Sprintf("contracts: common.json: %s cannot be required", key))
+		}
+		if attribute.Pattern != "" {
+			patterns[key] = regexp.MustCompile("^(?:" + attribute.Pattern + ")$")
+		}
+	}
+	return file.Attributes, patterns
+}
+
 // ValidateAttributes checks an offering's attributes: each required one is
 // present and not empty, each value matches its pattern, and every key is
-// one that the contract defines.
+// one that the contract or the protocol's [Common] set defines.
 func (c *Contract) ValidateAttributes(attributes map[string]string) error {
 	var problems []string
+	for _, key := range sortedKeys(attributes) {
+		if pattern := commonPatterns[key]; pattern != nil && !pattern.MatchString(attributes[key]) {
+			problems = append(problems, fmt.Sprintf("attribute %s=%q does not match %s", key, attributes[key], pattern))
+		}
+	}
 	for _, key := range sortedKeys(c.Attributes) {
 		value, ok := attributes[key]
 		if c.Attributes[key].Required && (!ok || value == "") {
@@ -212,7 +251,8 @@ func (c *Contract) ValidateAttributes(attributes map[string]string) error {
 		}
 	}
 	for _, key := range sortedKeys(attributes) {
-		if _, ok := c.Attributes[key]; !ok {
+		_, defined := c.Attributes[key]
+		if _, common := Common[key]; !defined && !common {
 			problems = append(problems, fmt.Sprintf("attribute %s is not defined by %s", key, c.ID))
 		}
 	}

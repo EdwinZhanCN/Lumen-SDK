@@ -28,6 +28,15 @@ const (
 	AttrClassifyDomain   = "classify.domain"
 	AttrClassifyLabelSet = "classify.label_set"
 	AttrOCRLanguages     = "ocr.languages"
+	// AttrExecDevice may appear on an offering of any contract. Its value is
+	// "gpu" or "cpu", the device class that runs the model.
+	AttrExecDevice = "exec.device"
+)
+
+// Values of AttrExecDevice.
+const (
+	ExecDeviceGPU = "gpu"
+	ExecDeviceCPU = "cpu"
 )
 
 const (
